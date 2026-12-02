@@ -329,7 +329,7 @@ export const App: React.FC = () => {
                       models: p.models.map((m) => {
                         const s = snapshot.get(m.key);
                         return s
-                          ? { ...m, variants: s.variants, interleaved: s.interleaved, temperature: s.temperature }
+                          ? { ...m, variants: s.variants, variantsExplicitEmpty: s.variantsExplicitEmpty, interleaved: s.interleaved, temperature: s.temperature }
                           : m;
                       }),
                     },
@@ -373,10 +373,13 @@ export const App: React.FC = () => {
       setGeneratingParams(true);
       try {
         const requests: ModelParamRequest[] = [];
+        const currentModels = documentRef.current?.providers.find((p) => p.key === providerKey)?.models ?? [];
+        const outputOf = new Map(currentModels.map((m) => [m.key, m.limit.output] as const));
         for (const job of jobs) {
-          requests.push({ modelKey: job.key, modelId: job.modelId, providerHint: providerKey, npm: job.newNpm });
+          const limitOutput = outputOf.get(job.key) ?? null;
+          requests.push({ modelKey: job.key, modelId: job.modelId, providerHint: providerKey, npm: job.newNpm, limitOutput });
           if (smart) {
-            requests.push({ modelKey: job.key, modelId: job.modelId, providerHint: providerKey, npm: job.oldNpm });
+            requests.push({ modelKey: job.key, modelId: job.modelId, providerHint: providerKey, npm: job.oldNpm, limitOutput });
           }
         }
         const results = await bridge.generateModelParams(requests);
@@ -969,6 +972,7 @@ export const App: React.FC = () => {
                             ? {
                                 ...m,
                                 variants: applyVariantsFromCell(m.variants, value),
+                                variantsExplicitEmpty: false,
                               }
                             : m,
                         ),
@@ -1047,6 +1051,7 @@ export const App: React.FC = () => {
                       ? {
                           ...m,
                           variants: toggleVariantKey(m.variants, variantKey, checked),
+                          variantsExplicitEmpty: false,
                         }
                       : m,
                   ),
@@ -1104,6 +1109,20 @@ export const App: React.FC = () => {
             : null,
         );
         setDirty(true);
+        // 变体列不再直接写入模型库的空档位，改走与「生成参数」相同的逻辑
+        if (columnIds.includes("variants")) {
+          const variantKeys = new Set(matchedList.filter((d) => d.found).map((d) => d.modelKey));
+          void runParamJobs(
+            selectedProvider.key,
+            selectedProvider.models
+              .filter((m) => variantKeys.has(m.key))
+              .map((m) => {
+                const npm = effectiveNpm(m, selectedProvider.npm);
+                return { key: m.key, modelId: m.id, oldNpm: npm, newNpm: npm };
+              }),
+            false,
+          );
+        }
         notify(`已将 ${matchedCount} 个模型的所选列重置为默认值`, "success");
       } catch (err) {
         notify(
@@ -1114,7 +1133,7 @@ export const App: React.FC = () => {
         setApplyingDefaults(false);
       }
     },
-    [selectedProvider, metadataStatus, notify],
+    [selectedProvider, metadataStatus, notify, runParamJobs],
   );
 
   const handleAddBlankModel = () => {

@@ -1,8 +1,8 @@
-"""模型参数模板引擎：完全以 models.dev 模型库为准，按协议 (npm) 生成与协议相关的模型字段。
+"""模型参数模板引擎：生成与 opencode v2.4.3 完全一致的变体。
 
-工具内没有厂商默认表，也不按模型 ID 前缀猜厂商。推理强度列表、interleaved、temperature
-全部取自模型库匹配结果（复用 MetadataService.match）。工具自己只维护一张「协议翻译表」
-VARIANT_BODIES：把一个推理强度值翻译成该协议下的变体体。
+思路：假如这个模型在 opencode 模型库里，opencode 会生成什么变体，这里就生成什么。
+档位取自 models.dev（reasoning_options），写法照搬 opencode 的 variant.ts
+（移植见 backend/variant_rules.py）。工具内没有厂商默认表，也不按模型 ID 前缀猜厂商。
 
 受管字段只有 variants / interleaved / temperature 三项，永远不生成、不触碰模型 options。
 
@@ -10,8 +10,8 @@ VARIANT_BODIES：把一个推理强度值翻译成该协议下的变体体。
 
     {
         "status": "ok" | "unmatched" | "unsupported_npm",
-        "variants": dict | None,           # None = 不改动；dict（可为空）= 整体替换
-        "interleaved": bool | str | None,  # None = 不改动；str 为流字段名，与 ModelEntry.interleaved 一致
+        "variants": dict | None,           # None = 不改动；{} = 显式「无变体」；非空 = 整体替换
+        "interleaved": bool | str | None,  # None = 不改动；str 为流字段名
         "temperature": bool | None,        # None = 不改动
         "remove": list[str],               # 需要显式删除的字段，目前只可能是 "interleaved"
         "notes": list[str],                # 给用户看的说明
@@ -19,41 +19,35 @@ VARIANT_BODIES：把一个推理强度值翻译成该协议下的变体体。
 
 规则：
 - 未匹配到模型库：status="unmatched"，所有字段 None、remove 为空，即完全不改动。
-- temperature：模型库给出布尔值就写入。
-- interleaved：只有 @ai-sdk/openai-compatible 需要。该协议下模型库有值则写入，否则放进 remove；
-  其它任何协议一律放进 remove（清掉从 openai-compatible 切走后残留的设置）。
-- variants：reasoning=false -> {}；有 effort 列表 -> 按翻译表逐个生成；
-  openai-compatible 且模型库标了 toggle -> 额外生成 none = {"thinking": {"type": "disabled"}}；
-  其余只有 toggle / budget_tokens -> None 并附说明；协议不在翻译表 -> status="unsupported_npm"、variants None。
+- temperature：opencode 2.x 会丢弃该字段（runtime_major >= 2 时返回 None 并说明）；否则模型库给出布尔值就写入。
+- interleaved：只有 @ai-sdk/openai-compatible 需要。字符串写入；布尔值在 2.x 下会被丢弃，不改动；
+  其它协议一律放进 remove。
+- variants：reasoning=false -> {}；其余按 opencode 的 resolve() 规则生成，变体内容就是 opencode 变体的 settings。
+  有意偏离 opencode：@ai-sdk/openai-compatible 下模型库标了 toggle（可完全关闭思考）时，
+  按厂商（deepseek / moonshot / zai / alibaba）套用 opencode 对应专属协议的 toggle 写法生成 none 档
+  （见 variant_rules.compatible_toggle）；厂商未知则不生成并说明。提供商 key 会让 opencode 改用厂商专属实现，或 npm 不在支持范围
+  -> status="unsupported_npm"、variants None。
 """
 
 from __future__ import annotations
 
-from typing import Callable
-
 from backend.errors import ServiceError
 from backend.metadata_service import MetadataService
+from backend.variant_rules import (
+    DEFAULT_OUTPUT_LIMIT,
+    SUPPORTED_PROTOCOLS,
+    pick_toggle_vendor,
+    resolve,
+    supports_from_options,
+    vendor_specific_host,
+)
 
 DEFAULT_NPM = "@ai-sdk/openai-compatible"
 COMPATIBLE_NPM = "@ai-sdk/openai-compatible"
 
-# 协议翻译表：推理强度 effort -> 变体体。新增协议只需在这里加一行。
-VARIANT_BODIES: dict[str, Callable[[str], dict]] = {
-    # effort 由 @ai-sdk/anthropic 翻译为 output_config.effort。不能写空 {}：opencode 只给
-    # claude-4.6+ / Kimi 内置带 effort 的变体，其它模型（如 DeepSeek）内置的只有 thinking 预算
-    "@ai-sdk/anthropic": lambda effort: {"effort": effort},
-    "@ai-sdk/openai": lambda effort: {"reasoningEffort": effort},
-    "@ai-sdk/openai-compatible": lambda effort: {"reasoningEffort": effort},
-    "@ai-sdk/xai": lambda effort: {"reasoningEffort": effort},
-    "@ai-sdk/google": lambda effort: {"thinkingConfig": {"thinkingLevel": effort}},
-}
 
-# openai-compatible 下「关闭思考」档的变体体；未知参数会被协议包原样放进请求体
-THINKING_OFF_BODY = {"thinking": {"type": "disabled"}}
-
-
-def generate(metadata: MetadataService, item: dict) -> dict:
-    """为单个模型生成参数。item: {modelKey, modelId?, providerHint?, npm?}。"""
+def generate(metadata: MetadataService, item: dict, runtime_major: int | None = None) -> dict:
+    """为单个模型生成参数。item: {modelKey, modelId?, providerHint?, npm?, limitOutput?}。"""
     if not isinstance(item, dict):
         raise ServiceError("invalid_document", "生成参数的每一项必须是对象")
     model_key = str(item.get("modelKey") or "").strip()
@@ -62,6 +56,7 @@ def generate(metadata: MetadataService, item: dict) -> dict:
     hint = item.get("providerHint") if isinstance(item.get("providerHint"), str) else None
     npm_raw = item.get("npm")
     npm = npm_raw.strip() if isinstance(npm_raw, str) and npm_raw.strip() else DEFAULT_NPM
+    v2 = runtime_major is not None and runtime_major >= 2
 
     result = _empty(model_key, npm)
     defaults = metadata.match(lookup, hint)
@@ -74,44 +69,74 @@ def generate(metadata: MetadataService, item: dict) -> dict:
 
     capabilities = defaults.get("capabilities") or {}
     temperature = capabilities.get("temperature")
-    if isinstance(temperature, bool):
+    if v2:
+        result["notes"].append("opencode 2.x 会丢弃 temperature 字段，未写入")
+    elif isinstance(temperature, bool):
         result["temperature"] = temperature
 
     catalog_interleaved = defaults.get("interleaved")
-    if npm == COMPATIBLE_NPM and catalog_interleaved not in (None, False):
+    if npm != COMPATIBLE_NPM:
+        result["remove"].append("interleaved")
+    elif isinstance(catalog_interleaved, str):
         result["interleaved"] = catalog_interleaved
+    elif isinstance(catalog_interleaved, bool):
+        # 2.x 会丢弃布尔写法：不改动用户已有值；旧版本保持原逻辑
+        if not v2:
+            if catalog_interleaved:
+                result["interleaved"] = True
+            else:
+                result["remove"].append("interleaved")
     else:
         result["remove"].append("interleaved")
 
-    body = VARIANT_BODIES.get(npm)
-    if body is None:
+    protocol = SUPPORTED_PROTOCOLS.get(npm)
+    if protocol is None:
         result["status"] = "unsupported_npm"
-        result["notes"].append(f"协议 {npm} 不在翻译表中，未生成变体")
+        result["notes"].append(f"协议 {npm} 暂不支持生成变体")
+        return result
+    if vendor_specific_host(hint, npm):
+        result["status"] = "unsupported_npm"
+        result["notes"].append(f"提供商 key「{hint}」会让 opencode 改用厂商专属实现，暂不支持生成")
         return result
 
-    efforts = [value for value in defaults.get("reasoningEffortValues") or [] if isinstance(value, str)]
-    # 模型库标了 toggle（可关闭思考）且走 openai-compatible 时，补一个关闭思考的 none 档。
-    # 统一用 thinking.type=disabled（DeepSeek / Kimi K2.6 / GLM / MiniMax 的写法）；
-    # 千问 DashScope（enable_thinking）、vLLM 等写法不同，需要用户手动改，见 docs/api-formats.md
-    toggle_off = npm == COMPATIBLE_NPM and "toggle" in (defaults.get("reasoningTypes") or [])
-    if capabilities.get("reasoning") is False:
+    reasoning = capabilities.get("reasoning")
+    supports = supports_from_options(defaults.get("reasoningOptions"), reasoning)
+    if reasoning is False:
         result["variants"] = {}
-    elif efforts or toggle_off:
-        variants = {effort: body(effort) for effort in efforts}
-        if toggle_off and "none" not in variants:
-            variants = {"none": dict(THINKING_OFF_BODY), **variants}
-        result["variants"] = variants
-    elif defaults.get("reasoningTypes"):
-        result["notes"].append("仅支持开关/预算，未生成变体")
-    else:
-        result["notes"].append("模型库未给出推理强度，未生成变体")
+        return result
+    if not supports:
+        if reasoning is True:
+            result["variants"] = {}
+            result["notes"].append("模型库标记支持推理但未给出档位，opencode 不会生成变体")
+        else:
+            result["notes"].append("模型库未给出推理档位，未改动变体")
+        return result
+
+    vendor = pick_toggle_vendor(defaults.get("matchedProviderId"), defaults.get("canonicalProvider"))
+    if protocol == "openaiChat" and vendor is None and any(s["type"] == "toggle" for s in supports):
+        result["notes"].append("模型库标记可关闭思考，但不知道该厂商的关闭写法，未生成 none 档")
+    output = _output_limit(item.get("limitOutput"), (defaults.get("limit") or {}).get("output"))
+    variants = resolve(protocol, str(lookup), output, supports, vendor)
+    if not variants:
+        result["variants"] = {}
+        result["notes"].append("按 opencode 规则，该模型在此协议下没有可生成的变体")
+        return result
+    result["variants"] = {variant_id: settings for variant_id, settings in variants}
     return result
 
 
-def generate_many(metadata: MetadataService, items: list) -> list[dict]:
+def generate_many(metadata: MetadataService, items: list, runtime_major: int | None = None) -> list[dict]:
     if not isinstance(items, list):
         raise ServiceError("invalid_document", "生成参数的参数必须是数组")
-    return [generate(metadata, item) for item in items]
+    return [generate(metadata, item, runtime_major) for item in items]
+
+
+def _output_limit(configured: object, catalog: object) -> int:
+    """输出上限：配置 limit.output > 模型库 limit.output > opencode 默认 32000。"""
+    for value in (configured, catalog):
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return int(value)
+    return DEFAULT_OUTPUT_LIMIT
 
 
 def _empty(model_key: str, npm: str) -> dict:

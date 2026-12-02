@@ -1064,6 +1064,26 @@ export const ModelTable: React.FC<ModelTableProps> = ({
                                 />
                               </Tooltip>
                             )}
+                            {variantKeys.length === 0 && (
+                              <Tooltip
+                                title={
+                                  model.variantsExplicitEmpty
+                                    ? "已显式设置为无变体，opencode 不会自动生成档位"
+                                    : "未写入 variants，opencode 会自动生成档位"
+                                }
+                              >
+                                <Chip
+                                  label={model.variantsExplicitEmpty ? "无" : "自动"}
+                                  size="small"
+                                  variant="outlined"
+                                  sx={{
+                                    height: 16,
+                                    fontSize: "0.65rem",
+                                    opacity: model.variantsExplicitEmpty ? 0.8 : 0.45,
+                                  }}
+                                />
+                              </Tooltip>
+                            )}
                           </Stack>
                         </TableCell>
                       );

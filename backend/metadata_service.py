@@ -468,6 +468,13 @@ def _defaults(entry: CatalogEntry, model_key: str, provider_hint: str | None, ki
         "interleaved": normalize_interleaved(raw.get("interleaved")) if "interleaved" in raw else None,
         "reasoningEffortValues": list(variants.keys()),
         "reasoningTypes": _reasoning_types(raw.get("reasoning_options")),
+        "reasoningOptions": raw.get("reasoning_options") if isinstance(raw.get("reasoning_options"), list) else [],
+        # canonical_model_id 的厂商前缀（"厂商/模型"），供参数生成判定转售模型的原厂商
+        "canonicalProvider": (
+            raw["canonical_model_id"].split("/", 1)[0]
+            if isinstance(raw.get("canonical_model_id"), str) and "/" in raw["canonical_model_id"]
+            else None
+        ),
         "catalogNpm": entry.provider.get("npm"),
     }
 

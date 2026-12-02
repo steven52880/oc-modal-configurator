@@ -75,7 +75,7 @@ class Bridge:
         return self._call(lambda: self._metadata.match_many(items))
 
     def generate_model_params(self, items: list) -> dict:
-        return self._call(lambda: generate_many(self._metadata, items))
+        return self._call(lambda: generate_many(self._metadata, items, opencode_runtime()["major"]))
 
     def probe_provider_models(
         self,

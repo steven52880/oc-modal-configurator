@@ -296,12 +296,8 @@ export function createModelFromSource(
   const outputMods = hasDefaults && defaults ? [...defaults.modalities.output] : [];
   const hasModalities = inputMods.length > 0 || outputMods.length > 0;
 
+  // 变体不从模型库默认值填充（那只是没有参数的空档位）；添加后由 generateModelParams 生成
   const variants: Record<string, Record<string, unknown>> = {};
-  if (hasDefaults && defaults?.variants) {
-    for (const [k, v] of Object.entries(defaults.variants)) {
-      variants[k] = v && typeof v === "object" ? { ...v } : {};
-    }
-  }
 
   return {
     key: id,
@@ -389,13 +385,7 @@ export function applyDefaultsToModelColumns(
           ? { input: nextInput, output: nextOutput }
           : null;
     } else if (colId === "variants") {
-      const updatedVariants: Record<string, Record<string, unknown>> = {};
-      for (const key of Object.keys(defaults.variants)) {
-        updatedVariants[key] = next.variants[key]
-          ? { ...next.variants[key] }
-          : { ...(defaults.variants[key] ?? {}) };
-      }
-      next.variants = updatedVariants;
+      // 变体内容由 bridge.generateModelParams 生成（App 层处理），这里不写入空档位
     }
   }
 
@@ -493,6 +483,7 @@ export function applyParamResult(model: ModelEntry, result: ModelParamResult): M
       variants[key] = { ...body };
     }
     next.variants = variants;
+    next.variantsExplicitEmpty = Object.keys(variants).length === 0;
   }
   if (result.interleaved !== null) next.interleaved = result.interleaved;
   if (result.remove.includes("interleaved")) next.interleaved = null;
@@ -513,7 +504,11 @@ function stableStringify(value: unknown): string {
 }
 
 function managedValue(model: ModelEntry, field: ManagedField): unknown {
-  if (field === "variants") return model.variants ?? {};
+  if (field === "variants") {
+    // “省略”与“显式空”视为不同取值
+    const variants = model.variants ?? {};
+    return { variants, explicitEmpty: Object.keys(variants).length === 0 && model.variantsExplicitEmpty === true };
+  }
   if (field === "interleaved") return model.interleaved ?? null;
   return model.temperature ?? null;
 }

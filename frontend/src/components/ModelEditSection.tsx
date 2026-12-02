@@ -812,6 +812,11 @@ export const ModelEditSection: React.FC<ModelEditSectionProps> = ({
         },
         modalities: nextModalities,
         variants: nextVariants,
+        // 结果非空 → false；用户把已有档位全部取消 → false（旧语义=不写）；原本就为空则保留原标志
+        variantsExplicitEmpty:
+          Object.keys(nextVariants).length === 0 &&
+          Object.keys(target.variants ?? {}).length === 0 &&
+          target.variantsExplicitEmpty === true,
         cost: {
           ...target.cost,
           input: costMixed.input ? target.cost.input : parsedCosts.input,

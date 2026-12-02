@@ -129,6 +129,8 @@ export interface ModelEntry {
   /** null means the file had no modalities object. Empty arrays are omitted on save. */
   modalities: ModelModalities | null;
   variants: Record<string, Record<string, unknown>>;
+  /** 显式“无变体”：变体为空时保存为 variants: {}（V2 为 []），opencode 不会自动生成档位 */
+  variantsExplicitEmpty?: boolean;
   cost: ModelCost;
   cache?: {
     ttl: string | null;             // compact form only: "5m", "1h", "30s", "1d"
@@ -259,6 +261,7 @@ export interface ModelParamRequest {
   modelId?: string | null;
   providerHint?: string | null;
   npm?: string | null;
+  limitOutput?: number | null;
 }
 
 export interface CatalogModel extends ModelDefaults {

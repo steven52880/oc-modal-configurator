@@ -241,6 +241,7 @@ def _normalize_model(key: str, value: object) -> dict:
             "output": string_list(modalities.get("output")),
         },
         "variants": _normalize_variants(value.get("variants")) if "variants" in value else {},
+        "variantsExplicitEmpty": "variants" in value and not _normalize_variants(value.get("variants")),
         "variantExtras": {},
         "cost": _normalize_cost(value.get("cost")) if "cost" in value else _empty_cost(),
         "options": options,
@@ -363,6 +364,8 @@ def _normalize_model_v2(key: str, value: object) -> dict:
         "limit": _normalize_limit(value.get("limit")) if "limit" in value else _empty_limit(),
         "modalities": modalities,
         "variants": variants,
+        "variantsExplicitEmpty": isinstance(value.get("variants"), list)
+        and not value.get("variants"),
         "variantExtras": variant_extras,
         "cost": cost,
         "options": settings,
@@ -547,6 +550,8 @@ def _model_to_raw(model: dict) -> dict:
     variants = _normalize_variants(model.get("variants"))
     if variants:
         raw["variants"] = variants
+    elif model.get("variantsExplicitEmpty") is True:
+        raw["variants"] = {}
     cost = _cost_to_raw(model.get("cost"))
     if cost:
         raw["cost"] = cost
@@ -618,6 +623,8 @@ def _model_to_raw_v2(model: dict) -> dict:
                         item[key] = value
             items.append(item)
         raw["variants"] = items
+    elif model.get("variantsExplicitEmpty") is True:
+        raw["variants"] = []
     if not isinstance(raw.get("cost"), list):
         cost = _cost_to_raw_v2(model.get("cost"))
         if cost:

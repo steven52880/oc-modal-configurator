@@ -808,17 +808,18 @@ class ParamTemplateTests(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
-    def gen(self, key, npm, hint=None):
-        result = generate(self.service, {"modelKey": key, "npm": npm, "providerHint": hint})
+    def gen(self, key, npm, hint=None, major=1):
+        result = generate(self.service, {"modelKey": key, "npm": npm, "providerHint": hint}, major)
         self.assertNotIn("options", result)
         return result
 
     def test_claude_on_anthropic(self):
         result = self.gen("claude-opus-5-5", "@ai-sdk/anthropic")
         self.assertEqual(result["status"], "ok")
+        adaptive = {"type": "adaptive", "display": "summarized"}
         self.assertEqual(
             result["variants"],
-            {effort: {"effort": effort} for effort in ("low", "medium", "high", "xhigh", "max")},
+            {e: {"thinking": adaptive, "effort": e} for e in ("low", "medium", "high", "xhigh", "max")},
         )
         self.assertIsNone(result["interleaved"])
         self.assertIn("interleaved", result["remove"])
@@ -827,57 +828,60 @@ class ParamTemplateTests(unittest.TestCase):
     def test_gpt_on_openai(self):
         result = self.gen("gpt-5.6-sol", "@ai-sdk/openai")
         self.assertEqual(list(result["variants"]), ["none", "low", "medium", "high", "xhigh", "max"])
-        self.assertEqual(result["variants"]["none"], {"reasoningEffort": "none"})
+        self.assertEqual(
+            result["variants"]["none"],
+            {"reasoningEffort": "none", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"]},
+        )
         self.assertIs(result["temperature"], False)
 
     def test_kimi_on_openai_compatible_and_on_anthropic(self):
         result = self.gen("kimi-k3", "@ai-sdk/openai-compatible")
         self.assertEqual(
             result["variants"],
-            {
-                "low": {"reasoningEffort": "low"},
-                "high": {"reasoningEffort": "high"},
-                "max": {"reasoningEffort": "max"},
-            },
+            {e: {"reasoningEffort": e} for e in ("low", "high", "max")},
         )
         self.assertEqual(result["interleaved"], "reasoning_content")
         self.assertEqual(result["remove"], [])
         switched = self.gen("kimi-k3", "@ai-sdk/anthropic")
         self.assertIsNone(switched["interleaved"])
         self.assertIn("interleaved", switched["remove"])
-        self.assertEqual(
-            switched["variants"],
-            {"low": {"effort": "low"}, "high": {"effort": "high"}, "max": {"effort": "max"}},
-        )
+        adaptive = {"type": "adaptive", "display": "summarized"}
+        self.assertEqual(switched["variants"]["low"], {"thinking": adaptive, "effort": "low"})
 
     def test_gemini_on_google(self):
         result = self.gen("gemini-3.8-flash", "@ai-sdk/google")
-        self.assertEqual(result["variants"]["medium"], {"thinkingConfig": {"thinkingLevel": "medium"}})
+        self.assertEqual(
+            result["variants"]["medium"],
+            {"thinkingConfig": {"includeThoughts": True, "thinkingLevel": "medium"}},
+        )
         self.assertIs(result["temperature"], True)
 
-    def test_toggle_only_gets_thinking_off_variant_on_compatible(self):
+    def test_toggle_only_on_compatible_gets_vendor_none(self):
         result = self.gen("glm-4.6", "@ai-sdk/openai-compatible")
         self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["variants"], {"none": {"thinking": {"type": "disabled"}}})
+        self.assertEqual(
+            result["variants"],
+            {
+                "none": {"thinking": {"type": "disabled"}},
+                "thinking": {"thinking": {"type": "enabled", "clear_thinking": False}},
+            },
+        )
         self.assertEqual(result["interleaved"], "reasoning_content")
-        # 其它协议不翻译开关，保持原样
-        other = self.gen("glm-4.6", "@ai-sdk/anthropic")
-        self.assertIsNone(other["variants"])
-        self.assertIn("仅支持开关/预算，未生成变体", other["notes"])
 
-    def test_toggle_with_effort_puts_none_first(self):
+    def test_toggle_with_effort_puts_none_first_on_compatible(self):
         result = self.gen("deepseek-v4-pro", "@ai-sdk/openai-compatible")
         self.assertEqual(list(result["variants"]), ["none", "low", "high", "max"])
         self.assertEqual(result["variants"]["none"], {"thinking": {"type": "disabled"}})
         self.assertEqual(result["variants"]["high"], {"reasoningEffort": "high"})
-        # 模型库自带 none 档时不覆盖
-        kimi = self.gen("kimi-k3", "@ai-sdk/openai-compatible")
-        self.assertNotIn("none", kimi["variants"])
 
     def test_non_reasoning_model_clears_variants(self):
         result = self.gen("gpt-plain", "@ai-sdk/openai")
         self.assertEqual(result["variants"], {})
         self.assertIs(result["temperature"], True)
+
+    def test_runtime_two_drops_temperature(self):
+        result = self.gen("gpt-plain", "@ai-sdk/openai", major=2)
+        self.assertIsNone(result["temperature"])
 
     def test_unknown_npm_and_unmatched(self):
         unknown = self.gen("kimi-k3", "@openrouter/ai-sdk-provider")
@@ -898,8 +902,10 @@ class ParamTemplateTests(unittest.TestCase):
         bridge = Bridge(ConfigService(root / "o.json"), self.service, SettingsStore(root / "s.json"))
         envelope = bridge.generate_model_params([{"modelKey": "kimi-k3", "npm": "@ai-sdk/xai"}])
         self.assertTrue(envelope["ok"])
-        self.assertEqual(envelope["data"][0]["variants"]["low"], {"reasoningEffort": "low"})
-
+        self.assertEqual(
+            envelope["data"][0]["variants"]["low"],
+            {"reasoningEffort": "low", "reasoningSummary": "auto", "include": ["reasoning.encrypted_content"]},
+        )
 
 class FormatAndCacheTests(unittest.TestCase):
     NO_RUNTIME = {"available": False, "version": None, "major": None}
